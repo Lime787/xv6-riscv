@@ -190,7 +190,8 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       panic("uvmunmap: not mapped");
     if(PTE_FLAGS(*pte) == PTE_V)
       panic("uvmunmap: not a leaf");
-    if(do_free){
+    int flags = PTE_FLAGS(*pte);
+    if(do_free && !(flags & PTE_DEAD) && !(flags & PTE_UNMAPPED)){
       uint64 pa = PTE2PA(*pte);
       kfree((void*)pa);
     }
@@ -324,6 +325,26 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       panic("uvmcopy: page not present");
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
+#ifdef LAB_MMAP
+    if (flags & PTE_UNMAPPED) {
+      pte_t *new_pte = walk(new, i, 1);
+      *new_pte = PTE_V | PTE_UNMAPPED | PTE_U;
+      continue;
+    }
+    if (flags & PTE_DEAD) {
+      pte_t *new_pte = walk(new, i, 1);
+      *new_pte = PTE_V | PTE_DEAD | PTE_U;
+      continue;
+    }
+    struct VMA* vma;
+    if ((vma = find_vma(i)) != 0) {
+      uint64 pa_registry = (uint64) get_helper(vma, i);
+      if (pa == pa_registry) {
+        mappages(new, i, PGSIZE, pa, flags);
+        continue;
+      }
+    }
+#endif
     if((mem = kalloc()) == 0)
       goto err;
     memmove(mem, (char*)pa, PGSIZE);

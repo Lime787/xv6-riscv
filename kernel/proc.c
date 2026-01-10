@@ -55,6 +55,11 @@ procinit(void)
       initlock(&p->lock, "proc");
       p->state = UNUSED;
       p->kstack = KSTACK((int) (p - proc));
+#ifdef LAB_MMAP
+      for (int i = 0; i < NVMA; i++) {
+        p->vma[i].used = 0;
+      }
+#endif
   }
 }
 
@@ -288,6 +293,15 @@ fork(void)
     return -1;
   }
 
+#ifdef LAB_MMAP
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vma[i].used) {
+      np->vma[i] = p->vma[i];
+      filedup(p->vma[i].fp);
+    }
+  }
+#endif
+
   // Copy user memory from parent to child.
   if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
     freeproc(np);
@@ -364,6 +378,14 @@ exit(int status)
   iput(p->cwd);
   end_op();
   p->cwd = 0;
+
+#ifdef LAB_MMAP
+  for (int i = 0; i < NVMA; i++) {
+    if (p->vma[i].used) {
+      munmap_helper(&p->vma[i], p->vma[i].start_addr, p->vma[i].end_addr - p->vma[i].start_addr);
+    }
+  }
+#endif
 
   acquire(&wait_lock);
 

@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fcntl.h"
 
 struct spinlock tickslock;
 uint ticks;
@@ -29,6 +30,42 @@ trapinithart(void)
   w_stvec((uint64)kernelvec);
 }
 
+#ifdef LAB_MMAP
+struct VMA *mmap_check(uint64 va) {
+  struct proc* p = myproc();
+  struct VMA* vma = 0;
+  for (vma = p->vma; vma < p->vma + NVMA; vma++) {
+    if (vma->used && va >= vma->start_addr && va < vma->end_addr) {
+      break;
+    }
+  }
+
+  if (vma == p->vma + NVMA) 
+    return 0;
+  
+  return vma;
+}
+
+int mmap_alloc(struct VMA* vma, uint64 va) {
+  uint64 offset = (va - vma->initial_start_addr)/PGSIZE;
+  void *pa;
+  pa = get_or_create_registry(vma, offset * PGSIZE);
+  if (pa == 0) {
+    return -1;
+  }
+
+  pte_t *pte = walk(myproc()->pagetable, va, 0);
+  if (pte == 0) panic("lol");
+  int flags = PTE_V | PTE_U;
+  if (vma->prot & PROT_READ) flags |= PTE_R;
+  if ((vma->prot & PROT_WRITE) && (vma->flags & MAP_SHARED)) flags |= PTE_W;
+  if (vma->prot & PROT_EXEC) flags |= PTE_X;
+  *pte = PA2PTE(pa) | flags;
+  sfence_vma();
+  return 0;
+}
+
+#endif
 //
 // handle an interrupt, exception, or system call from user space.
 // called from trampoline.S
@@ -65,9 +102,33 @@ usertrap(void)
     intr_on();
 
     syscall();
+  } else if (r_scause() == 13 || r_scause() == 15 || r_scause() == 12) {
+    uint64 va = r_stval();
+    struct VMA* vma;
+    if (va >= MAXVA || (vma = mmap_check(va)) == 0)
+      goto bad;
+    pte_t* pte = walk(p->pagetable, va, 0);
+    uint64 flags;
+    flags = PTE_FLAGS(*pte);
+    if (flags & PTE_UNMAPPED) {
+      if (mmap_alloc(vma, va) == -1)
+        goto bad;
+    } else if (r_scause() == 15 && (vma->flags & MAP_PRIVATE) && (vma->prot & PROT_WRITE) && !(flags & PTE_W) && !(flags & PTE_DEAD)) {
+      char* pa = (char*)PTE2PA(*pte);
+      char* new_pa;
+      if ((new_pa = (char *)kalloc()) == 0) 
+        goto bad;
+      memmove(new_pa, pa, PGSIZE);
+      *pte = PA2PTE(new_pa);
+      *pte |= (flags | PTE_W);
+      sfence_vma();
+    } else {
+      goto bad;
+    }
   } else if((which_dev = devintr()) != 0){
     // ok
   } else {
+bad:
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
     setkilled(p);

@@ -263,7 +263,8 @@ endif
 
 ifeq ($(LAB),mmap)
 UPROGS += \
-	$U/_mmaptest
+	$U/_mmaptest\
+	$U/_mmapsharedtest
 endif
 
 ifeq ($(LAB),net)

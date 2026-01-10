@@ -12,6 +12,9 @@ struct spinlock;
 struct sleeplock;
 struct stat;
 struct superblock;
+#ifdef LAB_MMAP
+struct VMA;
+#endif
 
 // bio.c
 void            binit(void);
@@ -37,6 +40,12 @@ void            fileinit(void);
 int             fileread(struct file*, uint64, int n);
 int             filestat(struct file*, uint64 addr);
 int             filewrite(struct file*, uint64, int n);
+#ifdef LAB_MMAP
+void*           get_or_create_registry(struct VMA*, uint64);
+void*           get_helper(struct VMA*, uint64);
+void            free_registry(struct VMA*, uint64);
+void            write_back_dirty_pages(struct VMA*, uint64, void*);
+#endif
 
 // fs.c
 void            fsinit(int);
@@ -236,4 +245,10 @@ int             e1000_transmit(char *, int);
 void            netinit(void);
 void            net_rx(char *buf, int len);
 
+#endif
+
+#ifdef LAB_MMAP
+// sysfile.c
+void            munmap_helper(struct VMA*, uint64, uint64);
+struct VMA*     find_vma(uint64);
 #endif

@@ -19,10 +19,129 @@ struct {
   struct file file[NFILE];
 } ftable;
 
+#ifdef LAB_MMAP
+#define MAX_SHARED 64
+#define min(a, b) ((a) < (b) ? (a) : (b))
+
+struct file_data {
+  struct inode* ip;
+  uint64 offset;
+  int ref_count;
+  void* pa;
+};
+
+struct file_data file_registry[MAX_SHARED];
+struct spinlock file_registry_spinlock;
+
+void* get_or_create_registry(struct VMA *vma, uint64 offset) {
+  struct inode* ip = vma->fp->ip;
+  void* pa = 0;
+  acquire(&file_registry_spinlock);
+  for (int i = 0; i < MAX_SHARED; i++) {
+    if (file_registry[i].ref_count > 0 && file_registry[i].ip == ip && file_registry[i].offset == offset) {
+      file_registry[i].ref_count++;
+      pa = file_registry[i].pa;
+      release(&file_registry_spinlock);
+      return pa;
+    }
+  }
+
+  if ((pa = kalloc()) == 0) {
+    release(&file_registry_spinlock);
+    return 0;
+  }
+  memset(pa, 0, PGSIZE);
+
+  release(&file_registry_spinlock);
+  begin_op();
+  ilock(ip);
+  if (readi(ip, 0, (uint64)pa, offset, PGSIZE) == -1) {
+    kfree(pa);
+    iunlock(ip);
+    end_op();
+    return 0;
+  }
+  iunlock(ip);
+  end_op();
+  acquire(&file_registry_spinlock);
+
+  for (int i = 0; i < MAX_SHARED; i++) {
+    if (file_registry[i].ref_count == 0) {
+      file_registry[i].ref_count = 1;
+      file_registry[i].ip = ip;
+      file_registry[i].offset = offset;
+      file_registry[i].pa = pa;
+      release(&file_registry_spinlock);
+      return pa;
+    }
+  }
+  panic("file registry filled");
+}
+
+void* get_helper(struct VMA* vma, uint64 addr) {
+  return get_or_create_registry(vma, addr - vma->initial_start_addr);
+}
+
+void free_registry(struct VMA *vma, uint64 offset) {
+  struct inode* ip = vma->fp->ip;
+  acquire(&file_registry_spinlock);
+  int i;
+  for (i = 0; i < MAX_SHARED; i++) {
+    if (file_registry[i].ref_count > 0 && file_registry[i].ip == ip && file_registry[i].offset == offset) {
+      file_registry[i].ref_count--;
+      break;
+    }
+  }
+  if (i == MAX_SHARED) {
+    release(&file_registry_spinlock);
+    return;
+  }
+  if (file_registry[i].ref_count == 0) {
+    file_registry[i].ip = 0;
+    file_registry[i].offset = 0;
+    kfree(file_registry[i].pa);
+    file_registry[i].pa = 0;
+  }
+  release(&file_registry_spinlock);
+}
+
+void write_back_dirty_pages(struct VMA *vma, uint64 offset, void* pa) {
+  struct inode *ip = vma->fp->ip;
+  acquire(&file_registry_spinlock);
+  for (int i = 0; i < MAX_SHARED; i++) {
+    if (file_registry[i].ref_count > 0 && file_registry[i].ip == ip && file_registry[i].offset == offset) {
+      if (pa != file_registry[i].pa) {
+        // freeing the cow page allocated in MAP_PRIVATE
+        kfree(pa);
+      } else {
+        release(&file_registry_spinlock);
+        begin_op();
+        ilock(ip);
+        writei(ip, 0, (uint64)file_registry[i].pa, offset, min(PGSIZE, ip->size - offset));
+        iunlock(ip);
+        end_op();
+        acquire(&file_registry_spinlock);
+      }
+      break;
+    }
+  }
+  release(&file_registry_spinlock);
+}
+#endif
+
 void
 fileinit(void)
 {
   initlock(&ftable.lock, "ftable");
+#ifdef LAB_MMAP
+  initlock(&file_registry_spinlock, "file registry");
+  for (int i = 0; i < MAX_SHARED; i++) {
+    file_registry[i].ip = 0;
+    file_registry[i].offset = 0;
+    file_registry[i].pa = 0;
+    file_registry[i].ref_count = 0;
+  }
+#endif
 }
 
 // Allocate a file structure.

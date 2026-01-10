@@ -16,6 +16,8 @@
 #include "file.h"
 #include "fcntl.h"
 
+#define min(a, b) ((a) < (b) ? (a) : (b))
+
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
 static int
@@ -503,3 +505,128 @@ sys_pipe(void)
   }
   return 0;
 }
+
+#ifdef LAB_MMAP
+
+static struct VMA* find_empty_vma() {
+  struct proc* p = myproc();
+  struct VMA* cvma;
+  for (cvma = p->vma; cvma < p->vma + NVMA; cvma++) {
+    if (cvma->used == 0) {
+      cvma->used = 1;
+      return cvma;
+    }
+  }
+  panic("vma filled");
+}
+
+uint64 
+sys_mmap(void)
+{
+  uint64 addr;
+  uint64 len, offset;
+  int prot, flags, fd;
+  struct file *fp;
+
+  argaddr(0, &addr);
+  argaddr(1, &len);
+  argint(2, &prot);
+  argint(3, &flags);
+  argfd(4, &fd, &fp);
+  argaddr(5, &offset);
+
+  if (addr != 0 || len <= 0 || fd < 0 || offset != 0)
+    return -1;
+  if ((!fp->readable && ((prot & PROT_READ) || (prot & PROT_EXEC))) || ((flags & MAP_SHARED) && !fp->writable && (prot & PROT_WRITE)))
+    return -1;
+
+  struct VMA *vma = find_empty_vma();
+  struct proc *p = myproc();
+  p->sz = PGROUNDUP(p->sz);
+  vma->start_addr = p->sz;
+  vma->initial_start_addr = p->sz;
+  p->sz += PGROUNDUP(len);
+  vma->end_addr = p->sz;
+  vma->prot = prot;
+  vma->flags = flags;
+  vma->fp = fp;
+  vma->offset = offset;
+  vma->len = PGROUNDUP(len);
+  for (uint64 st = vma->start_addr; st < vma->end_addr; st += PGSIZE) {
+    pte_t *pte = walk(p->pagetable, st, 1);
+    *pte = PTE_V | PTE_UNMAPPED | PTE_U;
+  }
+
+  sfence_vma();
+  filedup(fp);
+  return vma->start_addr;
+}
+
+struct VMA* find_vma(uint64 addr) {
+  struct proc *p = myproc();
+  struct VMA *vma;
+  for (vma = p->vma; vma < p->vma + NVMA; vma++) {
+    if (vma->used && vma->start_addr <= addr && vma->end_addr > addr) {
+      return vma;
+    }
+  }
+  return 0;
+}
+
+void munmap_helper(struct VMA* vma, uint64 addr, uint64 len) {
+  addr = PGROUNDDOWN(addr);
+  len = min(PGROUNDUP(len), vma->end_addr - addr);
+  pte_t *pte;
+  struct proc *p = myproc();
+  uint64 offset = 0;
+  for (; offset < len; offset += PGSIZE) {
+    pte = walk(p->pagetable, addr + offset, 0);
+    int flags = PTE_FLAGS(*pte);
+    void *pa = (void*)PTE2PA(*pte);
+    if ((flags & PTE_D)) {
+      write_back_dirty_pages(vma, addr + offset - vma->initial_start_addr, pa);
+    }
+    if (!(flags & PTE_UNMAPPED)) {
+      free_registry(vma, addr + offset - vma->initial_start_addr);
+    }
+    flags = PTE_V | PTE_DEAD | PTE_U;
+    *pte = flags;
+  }
+  sfence_vma();
+
+  if (vma->start_addr == addr) {
+    vma->start_addr += len;
+  } else {
+    vma->end_addr = addr;
+  }
+
+  if (vma->start_addr == vma->end_addr) {
+    vma->start_addr = 0;
+    vma->initial_start_addr = 0;
+    vma->end_addr = 0;
+    vma->flags = 0;
+    fileclose(vma->fp);
+    vma->fp = 0;
+    vma->len = 0;
+    vma->offset = 0;
+    vma->prot = 0;
+    vma->used = 0;
+  }
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  uint64 len;
+  argaddr(0, &addr);
+  argaddr(1, &len);
+
+  struct VMA *vma;
+  if ((vma = find_vma(addr)) == 0)
+    return -1;
+  
+  munmap_helper(vma, addr, len);
+  return 0;
+}
+#endif

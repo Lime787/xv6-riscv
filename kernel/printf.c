@@ -159,12 +159,32 @@ printf(char *fmt, ...)
   return 0;
 }
 
+void 
+backtrace(void)
+{
+  uint64 curr_fp = r_fp();
+  uint64 kstack_bottom = PGROUNDDOWN(curr_fp);
+  uint64 kstack_top = kstack_bottom + PGSIZE;
+
+  printf("backtrace:\n");
+  while (curr_fp >= kstack_bottom && curr_fp < kstack_top)
+  {
+    uint64 ra = *(uint64*)(curr_fp - 8);
+    uint64 prev_fp = *(uint64*)(curr_fp - 16);
+
+    printf("%p\n", (uint64*)ra);
+
+    curr_fp = prev_fp;
+  }
+}
+
 void
 panic(char *s)
 {
   pr.locking = 0;
   printf("panic: ");
   printf("%s\n", s);
+  backtrace();
   panicked = 1; // freeze uart output from other CPUs
   for(;;)
     ;
