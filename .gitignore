@@ -25,5 +25,4 @@ barrier
 .DS_Store
 *.dSYM
 *.pcap
-grade-lab-mmao
-gradelib.py
+*.py
