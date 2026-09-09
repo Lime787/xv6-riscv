@@ -1,6 +1,6 @@
 # File-backed `mmap` in xv6-riscv
 
-This is my CS3500 Operating Systems Lab 7 work. I added basic support for
+This is my CS3500 Operating Systems Lab work. I added basic support for
 memory-mapped files to the xv6-riscv teaching operating system.
 
 In simple terms, `mmap` lets a program use a file as if the file were part of
